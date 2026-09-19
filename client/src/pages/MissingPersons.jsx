@@ -20,12 +20,10 @@ function MissingPersons() {
     photo: null,
   });
 
-  const [selectedPerson, setSelectedPerson] =
-    useState(null);
+  const [selectedPerson, setSelectedPerson] = useState(null);
 
   const [loading, setLoading] = useState(true);
-  const [submitting, setSubmitting] =
-    useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -36,8 +34,7 @@ function MissingPersons() {
 
   const getCurrentUser = () => {
     try {
-      const storedUser =
-        localStorage.getItem("user");
+      const storedUser = localStorage.getItem("user");
 
       if (!storedUser) {
         return null;
@@ -45,58 +42,76 @@ function MissingPersons() {
 
       return JSON.parse(storedUser);
     } catch (err) {
-      console.error(
-        "Unable to read logged-in user:",
-        err
-      );
-
+      console.error("Unable to read logged-in user:", err);
       return null;
     }
   };
 
   const currentUser = getCurrentUser();
 
+  const currentUserId =
+    currentUser?.id ||
+    currentUser?._id ||
+    null;
+
   /* =========================
      FETCH MISSING PERSONS
   ========================= */
 
-  const fetchMissingPersons =
-    async () => {
-      try {
-        setLoading(true);
-        setError("");
+  const fetchMissingPersons = async () => {
+    try {
+      setLoading(true);
+      setError("");
 
-        const response =
-          await fetch(
-            `${API_URL}/api/missing-persons`
-          );
+      const response = await fetch(
+        `${API_URL}/api/missing-persons`
+      );
 
-        const data =
-          await response.json();
+      const data = await response.json();
 
-        if (!response.ok) {
-          throw new Error(
-            data.message ||
-              "Unable to fetch missing persons."
-          );
-        }
-
-        setPeople(
-          Array.isArray(data.people)
-            ? data.people
-            : []
+      if (!response.ok) {
+        throw new Error(
+          data.message ||
+            "Unable to fetch missing persons."
         );
-      } catch (err) {
-        console.error(err);
-
-        setError(
-          err.message ||
-            "Unable to load missing persons."
-        );
-      } finally {
-        setLoading(false);
       }
-    };
+
+      /*
+        Backend currently returns the records
+        directly as an array.
+
+        This also supports older responses such as:
+        { people: [...] }
+        { data: [...] }
+        { missingPersons: [...] }
+      */
+
+      let records = [];
+
+      if (Array.isArray(data)) {
+        records = data;
+      } else if (Array.isArray(data.people)) {
+        records = data.people;
+      } else if (Array.isArray(data.data)) {
+        records = data.data;
+      } else if (Array.isArray(data.missingPersons)) {
+        records = data.missingPersons;
+      }
+
+      setPeople(records);
+    } catch (err) {
+      console.error("Fetch missing persons error:", err);
+
+      setPeople([]);
+
+      setError(
+        err.message ||
+          "Unable to load missing persons."
+      );
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     fetchMissingPersons();
@@ -135,15 +150,13 @@ function MissingPersons() {
      SUBMIT REPORT
   ========================= */
 
-  const handleSubmit = async (
-    event
-  ) => {
+  const handleSubmit = async (event) => {
     event.preventDefault();
 
     setMessage("");
     setError("");
 
-    if (!currentUser?.id) {
+    if (!currentUserId) {
       setError(
         "Please login before reporting a missing person."
       );
@@ -162,8 +175,7 @@ function MissingPersons() {
     try {
       setSubmitting(true);
 
-      const uploadData =
-        new FormData();
+      const uploadData = new FormData();
 
       uploadData.append(
         "name",
@@ -202,7 +214,7 @@ function MissingPersons() {
 
       uploadData.append(
         "reportedBy",
-        currentUser.id
+        currentUserId
       );
 
       uploadData.append(
@@ -210,17 +222,15 @@ function MissingPersons() {
         formData.photo
       );
 
-      const response =
-        await fetch(
-          `${API_URL}/api/missing-persons`,
-          {
-            method: "POST",
-            body: uploadData,
-          }
-        );
+      const response = await fetch(
+        `${API_URL}/api/missing-persons`,
+        {
+          method: "POST",
+          body: uploadData,
+        }
+      );
 
-      const data =
-        await response.json();
+      const data = await response.json();
 
       if (!response.ok) {
         throw new Error(
@@ -254,7 +264,10 @@ function MissingPersons() {
 
       await fetchMissingPersons();
     } catch (err) {
-      console.error(err);
+      console.error(
+        "Submit missing person error:",
+        err
+      );
 
       setError(
         err.message ||
@@ -270,7 +283,7 @@ function MissingPersons() {
   ========================= */
 
   const isOwner = (person) => {
-    if (!currentUser?.id) {
+    if (!currentUserId) {
       return false;
     }
 
@@ -279,15 +292,14 @@ function MissingPersons() {
     }
 
     const reporterId =
-      typeof person.reportedBy ===
-      "object"
+      typeof person.reportedBy === "object"
         ? person.reportedBy._id ||
           person.reportedBy.id
         : person.reportedBy;
 
     return (
       String(reporterId) ===
-      String(currentUser.id)
+      String(currentUserId)
     );
   };
 
@@ -295,9 +307,7 @@ function MissingPersons() {
      MARK AS FOUND
   ========================= */
 
-  const handleMarkFound = async (
-    person
-  ) => {
+  const handleMarkFound = async (person) => {
     if (!isOwner(person)) {
       setError(
         "Only the person who created this report can mark it as found."
@@ -306,10 +316,9 @@ function MissingPersons() {
       return;
     }
 
-    const confirmed =
-      window.confirm(
-        `Are you sure you want to mark ${person.name} as found?`
-      );
+    const confirmed = window.confirm(
+      `Are you sure you want to mark ${person.name} as found?`
+    );
 
     if (!confirmed) {
       return;
@@ -319,24 +328,20 @@ function MissingPersons() {
       setError("");
       setMessage("");
 
-      const response =
-        await fetch(
-          `${API_URL}/api/missing-persons/${person._id}/found`,
-          {
-            method: "PUT",
-            headers: {
-              "Content-Type":
-                "application/json",
-            },
-            body: JSON.stringify({
-              userId:
-                currentUser.id,
-            }),
-          }
-        );
+      const response = await fetch(
+        `${API_URL}/api/missing-persons/${person._id}/found`,
+        {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            userId: currentUserId,
+          }),
+        }
+      );
 
-      const data =
-        await response.json();
+      const data = await response.json();
 
       if (!response.ok) {
         throw new Error(
@@ -368,89 +373,82 @@ function MissingPersons() {
      REMOVE REPORT
   ========================= */
 
-  const handleRemoveReport =
-    async (person) => {
-      if (!isOwner(person)) {
-        setError(
-          "Only the person who created this report can remove it."
-        );
+  const handleRemoveReport = async (person) => {
+    if (!isOwner(person)) {
+      setError(
+        "Only the person who created this report can remove it."
+      );
 
-        return;
-      }
+      return;
+    }
 
-      const confirmed =
-        window.confirm(
-          `Are you sure you want to permanently remove the report for ${person.name}?`
-        );
+    const confirmed = window.confirm(
+      `Are you sure you want to permanently remove the report for ${person.name}?`
+    );
 
-      if (!confirmed) {
-        return;
-      }
+    if (!confirmed) {
+      return;
+    }
 
-      try {
-        setError("");
-        setMessage("");
+    try {
+      setError("");
+      setMessage("");
 
-        const response =
-          await fetch(
-            `${API_URL}/api/missing-persons/${person._id}`,
-            {
-              method: "DELETE",
-              headers: {
-                "Content-Type":
-                  "application/json",
-              },
-              body: JSON.stringify({
-                userId:
-                  currentUser.id,
-              }),
-            }
-          );
-
-        const data =
-          await response.json();
-
-        if (!response.ok) {
-          throw new Error(
-            data.message ||
-              "Unable to remove report."
-          );
+      const response = await fetch(
+        `${API_URL}/api/missing-persons/${person._id}`,
+        {
+          method: "DELETE",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            userId: currentUserId,
+          }),
         }
+      );
 
-        setPeople((previous) =>
-          previous.filter(
-            (item) =>
-              item._id !==
-              person._id
-          )
-        );
+      const data = await response.json();
 
-        if (
-          selectedPerson?._id ===
-          person._id
-        ) {
-          setSelectedPerson(null);
-        }
-
-        setMessage(
-          "Missing person report removed successfully."
-        );
-      } catch (err) {
-        console.error(err);
-
-        setError(
-          err.message ||
+      if (!response.ok) {
+        throw new Error(
+          data.message ||
             "Unable to remove report."
         );
       }
-    };
+
+      setPeople((previous) =>
+        previous.filter(
+          (item) =>
+            item._id !== person._id
+        )
+      );
+
+      if (
+        selectedPerson?._id ===
+        person._id
+      ) {
+        setSelectedPerson(null);
+      }
+
+      setMessage(
+        "Missing person report removed successfully."
+      );
+    } catch (err) {
+      console.error(err);
+
+      setError(
+        err.message ||
+          "Unable to remove report."
+      );
+    }
+  };
 
   /* =========================
      FILTER PEOPLE
   ========================= */
 
-  const filteredPeople =
-    people.filter((person) => {
+  const filteredPeople = people.filter(
+    (person) => {
       const searchText =
         search.toLowerCase();
 
@@ -473,7 +471,8 @@ function MissingPersons() {
         matchesSearch &&
         matchesFilter
       );
-    });
+    }
+  );
 
   /* =========================
      IMAGE URL
@@ -510,7 +509,6 @@ function MissingPersons() {
       ========================= */}
 
       <div className="missing-persons-header">
-
         <div>
           <button
             type="button"
@@ -530,7 +528,6 @@ function MissingPersons() {
             situations.
           </p>
         </div>
-
       </div>
 
       {/* =========================
@@ -644,9 +641,7 @@ function MissingPersons() {
               id="lastSeen"
               type="text"
               name="lastSeen"
-              value={
-                formData.lastSeen
-              }
+              value={formData.lastSeen}
               onChange={handleChange}
               placeholder="Where were they last seen?"
               required
@@ -695,9 +690,7 @@ function MissingPersons() {
             <textarea
               id="description"
               name="description"
-              value={
-                formData.description
-              }
+              value={formData.description}
               onChange={handleChange}
               placeholder="Describe clothing, appearance, identifying marks or other useful information..."
               rows="5"
@@ -825,9 +818,11 @@ function MissingPersons() {
                           src={getImageUrl(
                             person.photo
                           )}
-                          alt={
-                            person.name
-                          }
+                          alt={person.name}
+                          onError={(event) => {
+                            event.currentTarget.style.display =
+                              "none";
+                          }}
                         />
                       ) : (
                         <div className="missing-person-photo-placeholder">
@@ -850,10 +845,11 @@ function MissingPersons() {
                         </h3>
 
                         <span
-                          className={`missing-status ${person.status === "Found"
-                            ? "found"
-                            : "searching"
-                            }`}
+                          className={`missing-status ${
+                            person.status === "Found"
+                              ? "found"
+                              : "searching"
+                          }`}
                         >
                           {person.status}
                         </span>
@@ -906,11 +902,9 @@ function MissingPersons() {
                           View Details
                         </button>
 
-                        {isOwner(
-                          person
-                        ) &&
+                        {isOwner(person) &&
                           person.status ===
-                          "Searching" && (
+                            "Searching" && (
                             <button
                               type="button"
                               onClick={() =>
@@ -924,21 +918,19 @@ function MissingPersons() {
                             </button>
                           )}
 
-                        {isOwner(
-                          person
-                        ) && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleRemoveReport(
-                                  person
-                                )
-                              }
-                              className="remove-report-button"
-                            >
-                              Remove Report
-                            </button>
-                          )}
+                        {isOwner(person) && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleRemoveReport(
+                                person
+                              )
+                            }
+                            className="remove-report-button"
+                          >
+                            Remove Report
+                          </button>
+                        )}
 
                       </div>
 
@@ -989,9 +981,11 @@ function MissingPersons() {
                   src={getImageUrl(
                     selectedPerson.photo
                   )}
-                  alt={
-                    selectedPerson.name
-                  }
+                  alt={selectedPerson.name}
+                  onError={(event) => {
+                    event.currentTarget.style.display =
+                      "none";
+                  }}
                 />
               ) : (
                 <div className="modal-photo-placeholder">
@@ -1012,10 +1006,12 @@ function MissingPersons() {
                 </h2>
 
                 <span
-                  className={`missing-status ${selectedPerson.status === "Found"
-                    ? "found"
-                    : "searching"
-                    }`}
+                  className={`missing-status ${
+                    selectedPerson.status ===
+                    "Found"
+                      ? "found"
+                      : "searching"
+                  }`}
                 >
                   {selectedPerson.status}
                 </span>
@@ -1087,7 +1083,7 @@ function MissingPersons() {
 
                   <p>
                     {typeof selectedPerson.reportedBy ===
-                      "object"
+                    "object"
                       ? selectedPerson.reportedBy.fullName
                       : "Registered User"}
                   </p>
@@ -1097,11 +1093,9 @@ function MissingPersons() {
 
               <div className="modal-actions">
 
-                {isOwner(
-                  selectedPerson
-                ) &&
+                {isOwner(selectedPerson) &&
                   selectedPerson.status ===
-                  "Searching" && (
+                    "Searching" && (
                     <button
                       type="button"
                       onClick={() =>
@@ -1115,21 +1109,19 @@ function MissingPersons() {
                     </button>
                   )}
 
-                {isOwner(
-                  selectedPerson
-                ) && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleRemoveReport(
-                          selectedPerson
-                        )
-                      }
-                      className="remove-report-button"
-                    >
-                      Remove Report
-                    </button>
-                  )}
+                {isOwner(selectedPerson) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleRemoveReport(
+                        selectedPerson
+                      )
+                    }
+                    className="remove-report-button"
+                  >
+                    Remove Report
+                  </button>
+                )}
 
                 <button
                   type="button"
