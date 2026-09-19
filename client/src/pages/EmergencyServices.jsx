@@ -9,21 +9,48 @@ function EmergencyServices() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    fetch("https://emergenix-server.vercel.app/api/emergency-services")
-      .then((response) => {
+    const fetchEmergencyServices = async () => {
+      try {
+        setLoading(true);
+        setError("");
+
+        const response = await fetch(
+          "https://emergenix-server.vercel.app/api/emergency-services"
+        );
+
         if (!response.ok) {
           throw new Error(
             "Failed to fetch emergency services."
           );
         }
 
-        return response.json();
-      })
-      .then((data) => {
-        setServices(data.services || []);
-        setLoading(false);
-      })
-      .catch((error) => {
+        const data = await response.json();
+
+        console.log(
+          "EMERGENCY SERVICES API RESPONSE:",
+          data
+        );
+
+        const serviceData = Array.isArray(data)
+          ? data
+          : Array.isArray(data.services)
+          ? data.services
+          : Array.isArray(data.data)
+          ? data.data
+          : [];
+
+        console.log(
+          "EMERGENCY SERVICES DATA:",
+          serviceData
+        );
+
+        console.log(
+          "EMERGENCY SERVICES DATA LENGTH:",
+          serviceData.length
+        );
+
+        setServices(serviceData);
+      } catch (error) {
         console.error(
           "Emergency services error:",
           error
@@ -32,9 +59,12 @@ function EmergencyServices() {
         setError(
           "Unable to load emergency services."
         );
-
+      } finally {
         setLoading(false);
-      });
+      }
+    };
+
+    fetchEmergencyServices();
   }, []);
 
   const getServiceIcon = (type) => {
@@ -65,9 +95,7 @@ function EmergencyServices() {
   if (loading) {
     return (
       <div className="emergency-services-page">
-
         <div className="emergency-services-container">
-
           <button
             className="module-back-button"
             onClick={() =>
@@ -80,16 +108,13 @@ function EmergencyServices() {
           <div className="services-loading">
             Loading emergency services...
           </div>
-
         </div>
-
       </div>
     );
   }
 
   return (
     <div className="emergency-services-page">
-
       <div className="emergency-services-container">
 
         {/* BACK TO DASHBOARD */}
@@ -108,9 +133,7 @@ function EmergencyServices() {
         {/* HEADER */}
 
         <div className="emergency-services-header">
-
           <div>
-
             <p className="services-label">
               EMERGENCY SUPPORT
             </p>
@@ -123,14 +146,12 @@ function EmergencyServices() {
               Quickly find and contact emergency
               services available in your area.
             </p>
-
           </div>
 
           <div className="services-live-badge">
             <span>●</span>
             Services Available
           </div>
-
         </div>
 
         {/* ERROR */}
@@ -153,9 +174,7 @@ function EmergencyServices() {
         {/* SERVICES */}
 
         <div className="emergency-services-grid">
-
           {services.map((service) => {
-
             const statusClass =
               service.status
                 ?.toLowerCase()
@@ -167,7 +186,6 @@ function EmergencyServices() {
                 className="emergency-service-card"
                 key={service._id}
               >
-
                 <div className="service-card-top">
 
                   <div className="service-icon">
@@ -201,7 +219,6 @@ function EmergencyServices() {
                   <div className="service-info">
 
                     <div className="service-info-row">
-
                       <strong>
                         Location
                       </strong>
@@ -209,11 +226,9 @@ function EmergencyServices() {
                       <span>
                         {service.location}
                       </span>
-
                     </div>
 
                     <div className="service-info-row">
-
                       <strong>
                         Phone
                       </strong>
@@ -221,7 +236,6 @@ function EmergencyServices() {
                       <span>
                         {service.phone}
                       </span>
-
                     </div>
 
                   </div>
@@ -234,11 +248,9 @@ function EmergencyServices() {
                   </a>
 
                 </div>
-
               </div>
             );
           })}
-
         </div>
 
       </div>

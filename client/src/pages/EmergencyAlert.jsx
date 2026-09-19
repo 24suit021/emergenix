@@ -9,27 +9,62 @@ function EmergencyAlert() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    fetch("https://emergenix-server.vercel.app/api/alerts")
-      .then((response) => {
+    const fetchAlerts = async () => {
+      try {
+        setLoading(true);
+        setError("");
+
+        const response = await fetch(
+          "https://emergenix-server.vercel.app/api/alerts"
+        );
+
         if (!response.ok) {
           throw new Error(
             "Failed to fetch emergency alerts"
           );
         }
 
-        return response.json();
-      })
-      .then((data) => {
-        setAlerts(data.alerts || []);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error("Alert fetch error:", err);
+        const data = await response.json();
+
+        console.log(
+          "EMERGENCY ALERTS API RESPONSE:",
+          data
+        );
+
+        const alertData = Array.isArray(data)
+          ? data
+          : Array.isArray(data.alerts)
+          ? data.alerts
+          : Array.isArray(data.data)
+          ? data.data
+          : [];
+
+        console.log(
+          "EMERGENCY ALERTS DATA:",
+          alertData
+        );
+
+        console.log(
+          "EMERGENCY ALERTS DATA LENGTH:",
+          alertData.length
+        );
+
+        setAlerts(alertData);
+      } catch (err) {
+        console.error(
+          "Alert fetch error:",
+          err
+        );
+
         setError(
           "Unable to load emergency alerts."
         );
+      } finally {
         setLoading(false);
-      });
+      }
+    };
+
+    fetchAlerts();
   }, []);
 
   const getSeverityColor = (severity) => {
@@ -67,7 +102,9 @@ function EmergencyAlert() {
         {/* BACK TO DASHBOARD */}
 
         <button
-          onClick={() => navigate("/dashboard")}
+          onClick={() =>
+            navigate("/dashboard")
+          }
           style={{
             display: "inline-flex",
             alignItems: "center",
@@ -355,7 +392,8 @@ function EmergencyAlert() {
                               fontWeight: "700",
                             }}
                           >
-                            {alert.type || "Other"}
+                            {alert.type ||
+                              "Other"}
                           </span>
 
                           <span

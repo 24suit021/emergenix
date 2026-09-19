@@ -57,18 +57,45 @@ function Dashboard() {
 
       const data = await response.json();
 
+      console.log("DASHBOARD API RESPONSE:", data);
+
       if (!response.ok) {
         throw new Error(
           data.message || "Unable to load dashboard statistics"
         );
       }
 
-      if (data.stats) {
-        setStats((previousStats) => ({
-          ...previousStats,
-          ...data.stats,
-        }));
-      }
+      /*
+        Backend currently returns the statistics directly:
+
+        {
+          activeAlerts: 1,
+          safeShelters: 1,
+          totalShelters: 1,
+          responders: 1,
+          reportsToday: 1,
+          missingPersons: 1,
+          foundPersons: 0,
+          emergencyServices: 6
+        }
+
+        This also supports a response like:
+
+        {
+          stats: {
+            ...
+          }
+        }
+      */
+
+      const dashboardStats = data.stats || data;
+
+      console.log("DASHBOARD STATS:", dashboardStats);
+
+      setStats((previousStats) => ({
+        ...previousStats,
+        ...dashboardStats,
+      }));
     } catch (error) {
       console.error("Dashboard statistics error:", error);
     } finally {
@@ -941,4 +968,3 @@ function Dashboard() {
 }
 
 export default Dashboard;
-

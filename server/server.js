@@ -31,9 +31,10 @@ app.use(express.json());
 // UPLOAD DIRECTORIES
 // =========================
 
-// Vercel filesystem is temporary.
-// /tmp is writable on Vercel.
 // Local development uses the normal server/uploads folder.
+//
+// Vercel uses /tmp only as temporary upload processing space.
+// The final uploaded image is stored permanently in MongoDB GridFS.
 
 const uploadRootDirectory = process.env.VERCEL
   ? path.join("/tmp", "emergenix-uploads")
@@ -49,8 +50,13 @@ const disasterReportsDirectory = path.join(
   "disaster-reports"
 );
 
-fs.mkdirSync(missingPersonsDirectory, { recursive: true });
-fs.mkdirSync(disasterReportsDirectory, { recursive: true });
+fs.mkdirSync(missingPersonsDirectory, {
+  recursive: true,
+});
+
+fs.mkdirSync(disasterReportsDirectory, {
+  recursive: true,
+});
 
 // =========================
 // MONGODB CONNECTION
@@ -59,9 +65,13 @@ fs.mkdirSync(disasterReportsDirectory, { recursive: true });
 let cachedConnection = null;
 let connectingPromise = null;
 
+let gridFSBucket = null;
+
 async function connectToDatabase() {
   if (!process.env.MONGO_URI) {
-    throw new Error("MONGO_URI environment variable is not configured");
+    throw new Error(
+      "MONGO_URI environment variable is not configured"
+    );
   }
 
   // Already connected
@@ -69,6 +79,15 @@ async function connectToDatabase() {
     cachedConnection &&
     mongoose.connection.readyState === 1
   ) {
+    if (!gridFSBucket) {
+      gridFSBucket = new mongoose.mongo.GridFSBucket(
+        mongoose.connection.db,
+        {
+          bucketName: "emergenix_uploads",
+        }
+      );
+    }
+
     return cachedConnection;
   }
 
@@ -84,7 +103,17 @@ async function connectToDatabase() {
     })
     .then((connection) => {
       cachedConnection = connection;
+
+      gridFSBucket = new mongoose.mongo.GridFSBucket(
+        mongoose.connection.db,
+        {
+          bucketName: "emergenix_uploads",
+        }
+      );
+
       console.log("MongoDB connected successfully");
+      console.log("MongoDB GridFS initialized successfully");
+
       return connection;
     })
     .finally(() => {
@@ -92,6 +121,113 @@ async function connectToDatabase() {
     });
 
   return connectingPromise;
+}
+
+// =========================
+// GRIDFS IMAGE HELPERS
+// =========================
+
+async function saveFileToGridFS(
+  filePath,
+  filename,
+  folder,
+  contentType
+) {
+  await connectToDatabase();
+
+  if (!gridFSBucket) {
+    throw new Error(
+      "MongoDB GridFS is not initialized"
+    );
+  }
+
+  return new Promise((resolve, reject) => {
+    const readStream = fs.createReadStream(filePath);
+
+    const uploadStream =
+      gridFSBucket.openUploadStream(filename, {
+        contentType,
+        metadata: {
+          folder,
+        },
+      });
+
+    readStream.on("error", reject);
+
+    uploadStream.on("error", reject);
+
+    uploadStream.on("finish", () => {
+      resolve(uploadStream.id);
+    });
+
+    readStream.pipe(uploadStream);
+  });
+}
+
+async function findGridFSFile(
+  filename,
+  folder
+) {
+  await connectToDatabase();
+
+  if (!gridFSBucket) {
+    return null;
+  }
+
+  const files = await gridFSBucket
+    .find({
+      filename,
+      "metadata.folder": folder,
+    })
+    .sort({
+      uploadDate: -1,
+    })
+    .limit(1)
+    .toArray();
+
+  return files.length > 0
+    ? files[0]
+    : null;
+}
+
+async function deleteGridFSFile(
+  filename,
+  folder
+) {
+  try {
+    await connectToDatabase();
+
+    if (!gridFSBucket) {
+      return;
+    }
+
+    const files = await gridFSBucket
+      .find({
+        filename,
+        "metadata.folder": folder,
+      })
+      .sort({
+        uploadDate: -1,
+      })
+      .limit(10)
+      .toArray();
+
+    for (const file of files) {
+      try {
+        await gridFSBucket.delete(file._id);
+      } catch (error) {
+        console.error(
+          "GridFS delete error:",
+          error.message
+        );
+      }
+    }
+  } catch (error) {
+    console.error(
+      "GridFS file cleanup error:",
+      error.message
+    );
+  }
 }
 
 // =========================
@@ -111,7 +247,9 @@ const storage = multer.diskStorage({
   },
 
   filename: function (req, file, cb) {
-    const extension = path.extname(file.originalname);
+    const extension = path.extname(
+      file.originalname
+    );
 
     const filename =
       "missing-" +
@@ -124,27 +262,38 @@ const storage = multer.diskStorage({
   },
 });
 
-const disasterReportStorage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    cb(null, disasterReportsDirectory);
-  },
+const disasterReportStorage =
+  multer.diskStorage({
+    destination: function (req, file, cb) {
+      cb(null, disasterReportsDirectory);
+    },
 
-  filename: function (req, file, cb) {
-    const extension = path.extname(file.originalname);
+    filename: function (req, file, cb) {
+      const extension = path.extname(
+        file.originalname
+      );
 
-    const filename =
-      "disaster-" +
-      Date.now() +
-      "-" +
-      Math.round(Math.random() * 1e9) +
-      extension;
+      const filename =
+        "disaster-" +
+        Date.now() +
+        "-" +
+        Math.round(Math.random() * 1e9) +
+        extension;
 
-    cb(null, filename);
-  },
-});
+      cb(null, filename);
+    },
+  });
 
-const fileFilter = function (req, file, cb) {
-  if (allowedImageTypes.includes(file.mimetype)) {
+const fileFilter = function (
+  req,
+  file,
+  cb
+) {
+  if (
+    allowedImageTypes.includes(
+      file.mimetype
+    )
+  ) {
     cb(null, true);
   } else {
     cb(
@@ -163,13 +312,111 @@ const upload = multer({
   },
 });
 
-const disasterReportUpload = multer({
-  storage: disasterReportStorage,
-  fileFilter,
-  limits: {
-    fileSize: 5 * 1024 * 1024,
-  },
-});
+const disasterReportUpload =
+  multer({
+    storage: disasterReportStorage,
+    fileFilter,
+    limits: {
+      fileSize: 5 * 1024 * 1024,
+    },
+  });
+
+// =========================
+// IMAGE SERVING
+// =========================
+
+// First try MongoDB GridFS.
+// If the file does not exist in GridFS, fall back to
+// the local filesystem. This keeps local development
+// compatible with existing uploads.
+
+app.get(
+  "/uploads/:folder/:filename",
+  async (req, res, next) => {
+    try {
+      const {
+        folder,
+        filename,
+      } = req.params;
+
+      const allowedFolders = [
+        "missing-persons",
+        "disaster-reports",
+      ];
+
+      if (
+        !allowedFolders.includes(folder)
+      ) {
+        return res.status(404).end();
+      }
+
+      const file = await findGridFSFile(
+        filename,
+        folder
+      );
+
+      if (file) {
+        res.set(
+          "Content-Type",
+          file.contentType ||
+            "application/octet-stream"
+        );
+
+        res.set(
+          "Cache-Control",
+          "public, max-age=31536000, immutable"
+        );
+
+        const downloadStream =
+          gridFSBucket.openDownloadStream(
+            file._id
+          );
+
+        downloadStream.on(
+          "error",
+          (error) => {
+            console.error(
+              "GridFS image stream error:",
+              error.message
+            );
+
+            if (!res.headersSent) {
+              res.status(404).end();
+            }
+          }
+        );
+
+        return downloadStream.pipe(res);
+      }
+
+      // Local filesystem fallback
+      const localFilePath = path.join(
+        uploadRootDirectory,
+        folder,
+        filename
+      );
+
+      if (
+        fs.existsSync(localFilePath)
+      ) {
+        return res.sendFile(
+          localFilePath
+        );
+      }
+
+      return res.status(404).json({
+        message: "Image not found",
+      });
+    } catch (error) {
+      console.error(
+        "Image serving error:",
+        error
+      );
+
+      next(error);
+    }
+  }
+);
 
 // =========================
 // STATIC UPLOADS
@@ -186,150 +433,218 @@ app.use(
 
 app.get("/", (req, res) => {
   res.json({
-    message: "Emergenix Server is running successfully",
+    message:
+      "Emergenix Server is running successfully",
   });
 });
 
 // =========================
 // DATABASE MIDDLEWARE
 // =========================
+
 // IMPORTANT:
 // This must be BEFORE all /api routes.
 
-app.use("/api", async (req, res, next) => {
-  try {
-    await connectToDatabase();
-    next();
-  } catch (error) {
-    console.error("MongoDB connection error:");
-    console.error(error.message);
+app.use(
+  "/api",
+  async (req, res, next) => {
+    try {
+      await connectToDatabase();
+      next();
+    } catch (error) {
+      console.error(
+        "MongoDB connection error:"
+      );
 
-    res.status(500).json({
-      message: "Database connection failed",
-      error: error.message,
-    });
+      console.error(
+        error.message
+      );
+
+      res.status(500).json({
+        message:
+          "Database connection failed",
+        error: error.message,
+      });
+    }
   }
-});
+);
 
 // =====================================================
 // AUTH - REGISTER
 // =====================================================
 
-app.post("/api/auth/register", async (req, res) => {
-  try {
-    const {
-      fullName,
-      email,
-      phone,
-      password,
-    } = req.body;
+app.post(
+  "/api/auth/register",
+  async (req, res) => {
+    try {
+      const {
+        fullName,
+        email,
+        phone,
+        password,
+      } = req.body;
 
-    if (!fullName || !email || !phone || !password) {
-      return res.status(400).json({
-        message: "All fields are required",
+      if (
+        !fullName ||
+        !email ||
+        !phone ||
+        !password
+      ) {
+        return res.status(400).json({
+          message:
+            "All fields are required",
+        });
+      }
+
+      const normalizedEmail =
+        email
+          .trim()
+          .toLowerCase();
+
+      const existingUser =
+        await User.findOne({
+          email: normalizedEmail,
+        });
+
+      if (existingUser) {
+        return res.status(400).json({
+          message:
+            "Email already registered",
+        });
+      }
+
+      const hashedPassword =
+        await bcrypt.hash(
+          password,
+          10
+        );
+
+      const user = new User({
+        fullName:
+          fullName.trim(),
+        email:
+          normalizedEmail,
+        phone:
+          phone.trim(),
+        password:
+          hashedPassword,
+      });
+
+      await user.save();
+
+      res.status(201).json({
+        message:
+          "Registration successful",
+
+        user: {
+          id: user._id,
+          fullName:
+            user.fullName,
+          email:
+            user.email,
+          phone:
+            user.phone,
+        },
+      });
+    } catch (error) {
+      console.error(
+        "Register error:",
+        error
+      );
+
+      res.status(500).json({
+        message:
+          "Registration failed",
+        error:
+          error.message,
       });
     }
-
-    const normalizedEmail = email.trim().toLowerCase();
-
-    const existingUser = await User.findOne({
-      email: normalizedEmail,
-    });
-
-    if (existingUser) {
-      return res.status(400).json({
-        message: "Email already registered",
-      });
-    }
-
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    const user = new User({
-      fullName: fullName.trim(),
-      email: normalizedEmail,
-      phone: phone.trim(),
-      password: hashedPassword,
-    });
-
-    await user.save();
-
-    res.status(201).json({
-      message: "Registration successful",
-      user: {
-        id: user._id,
-        fullName: user.fullName,
-        email: user.email,
-        phone: user.phone,
-      },
-    });
-  } catch (error) {
-    console.error("Register error:", error);
-
-    res.status(500).json({
-      message: "Registration failed",
-      error: error.message,
-    });
   }
-});
+);
 
 // =====================================================
 // AUTH - LOGIN
 // =====================================================
 
-app.post("/api/auth/login", async (req, res) => {
-  try {
-    const {
-      email,
-      password,
-    } = req.body;
+app.post(
+  "/api/auth/login",
+  async (req, res) => {
+    try {
+      const {
+        email,
+        password,
+      } = req.body;
 
-    if (!email || !password) {
-      return res.status(400).json({
-        message: "Email and password are required",
+      if (
+        !email ||
+        !password
+      ) {
+        return res.status(400).json({
+          message:
+            "Email and password are required",
+        });
+      }
+
+      const normalizedEmail =
+        email
+          .trim()
+          .toLowerCase();
+
+      const user =
+        await User.findOne({
+          email:
+            normalizedEmail,
+        });
+
+      if (!user) {
+        return res.status(401).json({
+          message:
+            "Invalid email or password",
+        });
+      }
+
+      const passwordMatch =
+        await bcrypt.compare(
+          password,
+          user.password
+        );
+
+      if (!passwordMatch) {
+        return res.status(401).json({
+          message:
+            "Invalid email or password",
+        });
+      }
+
+      res.json({
+        message:
+          "Login successful",
+
+        user: {
+          id: user._id,
+          fullName:
+            user.fullName,
+          email:
+            user.email,
+          phone:
+            user.phone,
+        },
+      });
+    } catch (error) {
+      console.error(
+        "Login error:",
+        error
+      );
+
+      res.status(500).json({
+        message:
+          "Login failed",
+        error:
+          error.message,
       });
     }
-
-    const normalizedEmail = email.trim().toLowerCase();
-
-    const user = await User.findOne({
-      email: normalizedEmail,
-    });
-
-    if (!user) {
-      return res.status(401).json({
-        message: "Invalid email or password",
-      });
-    }
-
-    const passwordMatch = await bcrypt.compare(
-      password,
-      user.password
-    );
-
-    if (!passwordMatch) {
-      return res.status(401).json({
-        message: "Invalid email or password",
-      });
-    }
-
-    res.json({
-      message: "Login successful",
-      user: {
-        id: user._id,
-        fullName: user.fullName,
-        email: user.email,
-        phone: user.phone,
-      },
-    });
-  } catch (error) {
-    console.error("Login error:", error);
-
-    res.status(500).json({
-      message: "Login failed",
-      error: error.message,
-    });
   }
-});
+);
 
 // =====================================================
 // DISASTER REPORT - CREATE
@@ -337,9 +652,15 @@ app.post("/api/auth/login", async (req, res) => {
 
 app.post(
   "/api/reports",
-  disasterReportUpload.single("photo"),
+  disasterReportUpload.single(
+    "photo"
+  ),
   async (req, res) => {
-    let uploadedFilePath = null;
+    let uploadedFilePath =
+      null;
+
+    let uploadedGridFSFilename =
+      null;
 
     try {
       const {
@@ -353,7 +674,8 @@ app.post(
       } = req.body;
 
       if (req.file) {
-        uploadedFilePath = req.file.path;
+        uploadedFilePath =
+          req.file.path;
       }
 
       if (
@@ -362,8 +684,15 @@ app.post(
         !location ||
         !description
       ) {
-        if (uploadedFilePath) {
-          fs.unlinkSync(uploadedFilePath);
+        if (
+          uploadedFilePath &&
+          fs.existsSync(
+            uploadedFilePath
+          )
+        ) {
+          fs.unlinkSync(
+            uploadedFilePath
+          );
         }
 
         return res.status(400).json({
@@ -379,30 +708,53 @@ app.post(
         "Critical",
       ];
 
-      if (!allowedSeverities.includes(severity)) {
-        if (uploadedFilePath) {
-          fs.unlinkSync(uploadedFilePath);
+      if (
+        !allowedSeverities.includes(
+          severity
+        )
+      ) {
+        if (
+          uploadedFilePath &&
+          fs.existsSync(
+            uploadedFilePath
+          )
+        ) {
+          fs.unlinkSync(
+            uploadedFilePath
+          );
         }
 
         return res.status(400).json({
-          message: "Invalid severity",
+          message:
+            "Invalid severity",
         });
       }
 
-      const lat = Number(latitude);
-      const lng = Number(longitude);
+      const lat =
+        Number(latitude);
+
+      const lng =
+        Number(longitude);
 
       if (
         !Number.isFinite(lat) ||
         lat < -90 ||
         lat > 90
       ) {
-        if (uploadedFilePath) {
-          fs.unlinkSync(uploadedFilePath);
+        if (
+          uploadedFilePath &&
+          fs.existsSync(
+            uploadedFilePath
+          )
+        ) {
+          fs.unlinkSync(
+            uploadedFilePath
+          );
         }
 
         return res.status(400).json({
-          message: "Invalid latitude",
+          message:
+            "Invalid latitude",
         });
       }
 
@@ -411,53 +763,110 @@ app.post(
         lng < -180 ||
         lng > 180
       ) {
-        if (uploadedFilePath) {
-          fs.unlinkSync(uploadedFilePath);
+        if (
+          uploadedFilePath &&
+          fs.existsSync(
+            uploadedFilePath
+          )
+        ) {
+          fs.unlinkSync(
+            uploadedFilePath
+          );
         }
 
         return res.status(400).json({
-          message: "Invalid longitude",
+          message:
+            "Invalid longitude",
         });
       }
 
       let reporter = null;
 
       if (reportedBy) {
-        if (mongoose.Types.ObjectId.isValid(reportedBy)) {
-          reporter = await User.findById(reportedBy);
+        if (
+          mongoose.Types.ObjectId.isValid(
+            reportedBy
+          )
+        ) {
+          reporter =
+            await User.findById(
+              reportedBy
+            );
         } else {
-          reporter = await User.findOne({
-            email: reportedBy.trim().toLowerCase(),
-          });
+          reporter =
+            await User.findOne({
+              email:
+                reportedBy
+                  .trim()
+                  .toLowerCase(),
+            });
         }
 
         if (!reporter) {
-          if (uploadedFilePath) {
-            fs.unlinkSync(uploadedFilePath);
+          if (
+            uploadedFilePath &&
+            fs.existsSync(
+              uploadedFilePath
+            )
+          ) {
+            fs.unlinkSync(
+              uploadedFilePath
+            );
           }
 
           return res.status(400).json({
-            message: "Reporting user not found",
+            message:
+              "Reporting user not found",
           });
         }
       }
 
-      const report = new DisasterReport({
-        disasterType,
-        severity,
-        location,
-        description,
-        latitude: lat,
-        longitude: lng,
-        photoName: req.file
-          ? `/uploads/disaster-reports/${req.file.filename}`
-          : null,
-        reportedBy: reporter
-          ? reporter._id
-          : null,
-      });
+      // Permanently save the image in MongoDB GridFS.
+      if (req.file) {
+        await saveFileToGridFS(
+          req.file.path,
+          req.file.filename,
+          "disaster-reports",
+          req.file.mimetype
+        );
+
+        uploadedGridFSFilename =
+          req.file.filename;
+      }
+
+      const report =
+        new DisasterReport({
+          disasterType,
+          severity,
+          location,
+          description,
+          latitude: lat,
+          longitude: lng,
+
+          photoName: req.file
+            ? `/uploads/disaster-reports/${req.file.filename}`
+            : null,
+
+          reportedBy:
+            reporter
+              ? reporter._id
+              : null,
+        });
 
       await report.save();
+
+      // Temporary Vercel/local processing file
+      // can now be removed because GridFS has it.
+      if (
+        uploadedFilePath &&
+        fs.existsSync(
+          uploadedFilePath
+        )
+      ) {
+        fs.unlinkSync(
+          uploadedFilePath
+        );
+      }
 
       await report.populate(
         "reportedBy",
@@ -465,22 +874,41 @@ app.post(
       );
 
       res.status(201).json({
-        message: "Disaster report submitted successfully",
+        message:
+          "Disaster report submitted successfully",
         report,
       });
     } catch (error) {
-      console.error("Create disaster report error:", error);
+      console.error(
+        "Create disaster report error:",
+        error
+      );
 
       if (
         uploadedFilePath &&
-        fs.existsSync(uploadedFilePath)
+        fs.existsSync(
+          uploadedFilePath
+        )
       ) {
-        fs.unlinkSync(uploadedFilePath);
+        fs.unlinkSync(
+          uploadedFilePath
+        );
+      }
+
+      if (
+        uploadedGridFSFilename
+      ) {
+        await deleteGridFSFile(
+          uploadedGridFSFilename,
+          "disaster-reports"
+        );
       }
 
       res.status(500).json({
-        message: "Failed to submit disaster report",
-        error: error.message,
+        message:
+          "Failed to submit disaster report",
+        error:
+          error.message,
       });
     }
   }
@@ -490,163 +918,241 @@ app.post(
 // DISASTER REPORT - GET ALL
 // =====================================================
 
-app.get("/api/reports", async (req, res) => {
-  try {
-    const reports = await DisasterReport.find()
-      .populate(
-        "reportedBy",
-        "fullName email phone"
-      )
-      .sort({ createdAt: -1 });
+app.get(
+  "/api/reports",
+  async (req, res) => {
+    try {
+      const reports =
+        await DisasterReport.find()
+          .populate(
+            "reportedBy",
+            "fullName email phone"
+          )
+          .sort({
+            createdAt: -1,
+          });
 
-    res.json(reports);
-  } catch (error) {
-    console.error("Get reports error:", error);
+      res.json(reports);
+    } catch (error) {
+      console.error(
+        "Get reports error:",
+        error
+      );
 
-    res.status(500).json({
-      message: "Failed to fetch disaster reports",
-      error: error.message,
-    });
+      res.status(500).json({
+        message:
+          "Failed to fetch disaster reports",
+        error:
+          error.message,
+      });
+    }
   }
-});
+);
 
 // =====================================================
 // DISASTER REPORT - DELETE
 // =====================================================
 
-app.delete("/api/reports/:id", async (req, res) => {
-  try {
-    const reportId = req.params.id;
-    const { userId } = req.body;
+app.delete(
+  "/api/reports/:id",
+  async (req, res) => {
+    try {
+      const reportId =
+        req.params.id;
 
-    if (!mongoose.Types.ObjectId.isValid(reportId)) {
-      return res.status(400).json({
-        message: "Invalid report ID",
-      });
-    }
+      const {
+        userId,
+      } = req.body;
 
-    const report = await DisasterReport.findById(reportId);
+      if (
+        !mongoose.Types.ObjectId.isValid(
+          reportId
+        )
+      ) {
+        return res.status(400).json({
+          message:
+            "Invalid report ID",
+        });
+      }
 
-    if (!report) {
-      return res.status(404).json({
-        message: "Report not found",
-      });
-    }
+      const report =
+        await DisasterReport.findById(
+          reportId
+        );
 
-    if (
-      report.reportedBy &&
-      userId &&
-      report.reportedBy.toString() !== userId.toString()
-    ) {
-      return res.status(403).json({
-        message:
-          "You can only delete your own disaster reports",
-      });
-    }
+      if (!report) {
+        return res.status(404).json({
+          message:
+            "Report not found",
+        });
+      }
 
-    if (report.photoName) {
-      const photoPath = path.join(
-        uploadRootDirectory,
-        report.photoName.replace("/uploads/", "")
+      if (
+        report.reportedBy &&
+        userId &&
+        report.reportedBy.toString() !==
+          userId.toString()
+      ) {
+        return res.status(403).json({
+          message:
+            "You can only delete your own disaster reports",
+        });
+      }
+
+      if (report.photoName) {
+        const filename =
+          path.basename(
+            report.photoName
+          );
+
+        await deleteGridFSFile(
+          filename,
+          "disaster-reports"
+        );
+
+        const photoPath =
+          path.join(
+            disasterReportsDirectory,
+            filename
+          );
+
+        if (
+          fs.existsSync(photoPath)
+        ) {
+          fs.unlinkSync(
+            photoPath
+          );
+        }
+      }
+
+      await DisasterReport.findByIdAndDelete(
+        reportId
       );
 
-      if (fs.existsSync(photoPath)) {
-        fs.unlinkSync(photoPath);
-      }
+      res.json({
+        message:
+          "Disaster report deleted successfully",
+      });
+    } catch (error) {
+      console.error(
+        "Delete report error:",
+        error
+      );
+
+      res.status(500).json({
+        message:
+          "Failed to delete disaster report",
+        error:
+          error.message,
+      });
     }
-
-    await DisasterReport.findByIdAndDelete(reportId);
-
-    res.json({
-      message: "Disaster report deleted successfully",
-    });
-  } catch (error) {
-    console.error("Delete report error:", error);
-
-    res.status(500).json({
-      message: "Failed to delete disaster report",
-      error: error.message,
-    });
   }
-});
+);
 
 // =====================================================
 // SHELTERS - GET
 // =====================================================
 
-app.get("/api/shelters", async (req, res) => {
-  try {
-    const {
-      search,
-      status,
-      type,
-    } = req.query;
+app.get(
+  "/api/shelters",
+  async (req, res) => {
+    try {
+      const {
+        search,
+        status,
+        type,
+      } = req.query;
 
-    const filter = {};
+      const filter = {};
 
-    if (status) {
-      filter.status = status;
-    }
+      if (status) {
+        filter.status =
+          status;
+      }
 
-    if (type) {
-      filter.type = type;
-    }
+      if (type) {
+        filter.type =
+          type;
+      }
 
-    if (search) {
-      filter.$or = [
-        {
-          name: {
-            $regex: search,
-            $options: "i",
+      if (search) {
+        filter.$or = [
+          {
+            name: {
+              $regex: search,
+              $options: "i",
+            },
           },
-        },
-        {
-          location: {
-            $regex: search,
-            $options: "i",
+          {
+            location: {
+              $regex: search,
+              $options: "i",
+            },
           },
-        },
-      ];
+        ];
+      }
+
+      const shelters =
+        await Shelter.find(
+          filter
+        ).sort({
+          createdAt: -1,
+        });
+
+      res.json(
+        shelters
+      );
+    } catch (error) {
+      console.error(
+        "Get shelters error:",
+        error
+      );
+
+      res.status(500).json({
+        message:
+          "Failed to fetch shelters",
+        error:
+          error.message,
+      });
     }
-
-    const shelters = await Shelter.find(filter).sort({
-      createdAt: -1,
-    });
-
-    res.json(shelters);
-  } catch (error) {
-    console.error("Get shelters error:", error);
-
-    res.status(500).json({
-      message: "Failed to fetch shelters",
-      error: error.message,
-    });
   }
-});
+);
 
 // =====================================================
 // SHELTERS - CREATE
 // =====================================================
 
-app.post("/api/shelters", async (req, res) => {
-  try {
-    const shelter = new Shelter(req.body);
+app.post(
+  "/api/shelters",
+  async (req, res) => {
+    try {
+      const shelter =
+        new Shelter(
+          req.body
+        );
 
-    await shelter.save();
+      await shelter.save();
 
-    res.status(201).json({
-      message: "Shelter created successfully",
-      shelter,
-    });
-  } catch (error) {
-    console.error("Create shelter error:", error);
+      res.status(201).json({
+        message:
+          "Shelter created successfully",
+        shelter,
+      });
+    } catch (error) {
+      console.error(
+        "Create shelter error:",
+        error
+      );
 
-    res.status(500).json({
-      message: "Failed to create shelter",
-      error: error.message,
-    });
+      res.status(500).json({
+        message:
+          "Failed to create shelter",
+        error:
+          error.message,
+      });
+    }
   }
-});
+);
 
 // =====================================================
 // MISSING PERSON - CREATE
@@ -656,7 +1162,11 @@ app.post(
   "/api/missing-persons",
   upload.single("photo"),
   async (req, res) => {
-    let uploadedFilePath = null;
+    let uploadedFilePath =
+      null;
+
+    let uploadedGridFSFilename =
+      null;
 
     try {
       const {
@@ -670,7 +1180,8 @@ app.post(
       } = req.body;
 
       if (req.file) {
-        uploadedFilePath = req.file.path;
+        uploadedFilePath =
+          req.file.path;
       }
 
       if (
@@ -681,8 +1192,15 @@ app.post(
         !date ||
         !description
       ) {
-        if (uploadedFilePath) {
-          fs.unlinkSync(uploadedFilePath);
+        if (
+          uploadedFilePath &&
+          fs.existsSync(
+            uploadedFilePath
+          )
+        ) {
+          fs.unlinkSync(
+            uploadedFilePath
+          );
         }
 
         return res.status(400).json({
@@ -693,37 +1211,89 @@ app.post(
 
       if (!req.file) {
         return res.status(400).json({
-          message: "Photo is required",
+          message:
+            "Photo is required",
         });
       }
 
       let reporter = null;
 
       if (reportedBy) {
-        if (mongoose.Types.ObjectId.isValid(reportedBy)) {
-          reporter = await User.findById(reportedBy);
+        if (
+          mongoose.Types.ObjectId.isValid(
+            reportedBy
+          )
+        ) {
+          reporter =
+            await User.findById(
+              reportedBy
+            );
         } else {
-          reporter = await User.findOne({
-            email: reportedBy.trim().toLowerCase(),
-          });
+          reporter =
+            await User.findOne({
+              email:
+                reportedBy
+                  .trim()
+                  .toLowerCase(),
+            });
         }
       }
 
-      const missingPerson = new MissingPerson({
-        name: name.trim(),
-        age: Number(age),
-        gender,
-        lastSeen: lastSeen.trim(),
-        date,
-        status: "Searching",
-        description: description.trim(),
-        photo: `/uploads/missing-persons/${req.file.filename}`,
-        reportedBy: reporter
-          ? reporter._id
-          : null,
-      });
+      // Permanently save the image in MongoDB GridFS.
+      await saveFileToGridFS(
+        req.file.path,
+        req.file.filename,
+        "missing-persons",
+        req.file.mimetype
+      );
+
+      uploadedGridFSFilename =
+        req.file.filename;
+
+      const missingPerson =
+        new MissingPerson({
+          name:
+            name.trim(),
+
+          age:
+            Number(age),
+
+          gender,
+
+          lastSeen:
+            lastSeen.trim(),
+
+          date,
+
+          status:
+            "Searching",
+
+          description:
+            description.trim(),
+
+          photo:
+            `/uploads/missing-persons/${req.file.filename}`,
+
+          reportedBy:
+            reporter
+              ? reporter._id
+              : null,
+        });
 
       await missingPerson.save();
+
+      // Remove temporary upload after
+      // successful GridFS storage.
+      if (
+        uploadedFilePath &&
+        fs.existsSync(
+          uploadedFilePath
+        )
+      ) {
+        fs.unlinkSync(
+          uploadedFilePath
+        );
+      }
 
       await missingPerson.populate(
         "reportedBy",
@@ -733,6 +1303,7 @@ app.post(
       res.status(201).json({
         message:
           "Missing person reported successfully",
+
         missingPerson,
       });
     } catch (error) {
@@ -743,15 +1314,29 @@ app.post(
 
       if (
         uploadedFilePath &&
-        fs.existsSync(uploadedFilePath)
+        fs.existsSync(
+          uploadedFilePath
+        )
       ) {
-        fs.unlinkSync(uploadedFilePath);
+        fs.unlinkSync(
+          uploadedFilePath
+        );
+      }
+
+      if (
+        uploadedGridFSFilename
+      ) {
+        await deleteGridFSFile(
+          uploadedGridFSFilename,
+          "missing-persons"
+        );
       }
 
       res.status(500).json({
         message:
           "Failed to report missing person",
-        error: error.message,
+        error:
+          error.message,
       });
     }
   }
@@ -761,30 +1346,38 @@ app.post(
 // MISSING PERSON - GET ALL
 // =====================================================
 
-app.get("/api/missing-persons", async (req, res) => {
-  try {
-    const missingPersons =
-      await MissingPerson.find()
-        .populate(
-          "reportedBy",
-          "fullName email phone"
-        )
-        .sort({ createdAt: -1 });
+app.get(
+  "/api/missing-persons",
+  async (req, res) => {
+    try {
+      const missingPersons =
+        await MissingPerson.find()
+          .populate(
+            "reportedBy",
+            "fullName email phone"
+          )
+          .sort({
+            createdAt: -1,
+          });
 
-    res.json(missingPersons);
-  } catch (error) {
-    console.error(
-      "Get missing persons error:",
-      error
-    );
+      res.json(
+        missingPersons
+      );
+    } catch (error) {
+      console.error(
+        "Get missing persons error:",
+        error
+      );
 
-    res.status(500).json({
-      message:
-        "Failed to fetch missing persons",
-      error: error.message,
-    });
+      res.status(500).json({
+        message:
+          "Failed to fetch missing persons",
+        error:
+          error.message,
+      });
+    }
   }
-});
+);
 
 // =====================================================
 // MISSING PERSON - MARK FOUND
@@ -794,11 +1387,18 @@ app.put(
   "/api/missing-persons/:id/found",
   async (req, res) => {
     try {
-      const { id } = req.params;
+      const {
+        id,
+      } = req.params;
 
-      if (!mongoose.Types.ObjectId.isValid(id)) {
+      if (
+        !mongoose.Types.ObjectId.isValid(
+          id
+        )
+      ) {
         return res.status(400).json({
-          message: "Invalid missing person ID",
+          message:
+            "Invalid missing person ID",
         });
       }
 
@@ -806,7 +1406,8 @@ app.put(
         await MissingPerson.findByIdAndUpdate(
           id,
           {
-            status: "Found",
+            status:
+              "Found",
           },
           {
             new: true,
@@ -815,7 +1416,8 @@ app.put(
 
       if (!person) {
         return res.status(404).json({
-          message: "Missing person not found",
+          message:
+            "Missing person not found",
         });
       }
 
@@ -833,7 +1435,8 @@ app.put(
       res.status(500).json({
         message:
           "Failed to update missing person",
-        error: error.message,
+        error:
+          error.message,
       });
     }
   }
@@ -847,21 +1450,34 @@ app.delete(
   "/api/missing-persons/:id",
   async (req, res) => {
     try {
-      const { id } = req.params;
-      const { userId } = req.body;
+      const {
+        id,
+      } = req.params;
 
-      if (!mongoose.Types.ObjectId.isValid(id)) {
+      const {
+        userId,
+      } = req.body;
+
+      if (
+        !mongoose.Types.ObjectId.isValid(
+          id
+        )
+      ) {
         return res.status(400).json({
-          message: "Invalid missing person ID",
+          message:
+            "Invalid missing person ID",
         });
       }
 
       const person =
-        await MissingPerson.findById(id);
+        await MissingPerson.findById(
+          id
+        );
 
       if (!person) {
         return res.status(404).json({
-          message: "Missing person not found",
+          message:
+            "Missing person not found",
         });
       }
 
@@ -878,17 +1494,34 @@ app.delete(
       }
 
       if (person.photo) {
-        const photoPath = path.join(
-          uploadRootDirectory,
-          person.photo.replace("/uploads/", "")
+        const filename =
+          path.basename(
+            person.photo
+          );
+
+        await deleteGridFSFile(
+          filename,
+          "missing-persons"
         );
 
-        if (fs.existsSync(photoPath)) {
-          fs.unlinkSync(photoPath);
+        const photoPath =
+          path.join(
+            missingPersonsDirectory,
+            filename
+          );
+
+        if (
+          fs.existsSync(photoPath)
+        ) {
+          fs.unlinkSync(
+            photoPath
+          );
         }
       }
 
-      await MissingPerson.findByIdAndDelete(id);
+      await MissingPerson.findByIdAndDelete(
+        id
+      );
 
       res.json({
         message:
@@ -903,7 +1536,8 @@ app.delete(
       res.status(500).json({
         message:
           "Failed to delete missing person",
-        error: error.message,
+        error:
+          error.message,
       });
     }
   }
@@ -913,92 +1547,120 @@ app.delete(
 // EMERGENCY ALERTS - CREATE
 // =====================================================
 
-app.post("/api/alerts", async (req, res) => {
-  try {
-    const alert = new EmergencyAlert(req.body);
+app.post(
+  "/api/alerts",
+  async (req, res) => {
+    try {
+      const alert =
+        new EmergencyAlert(
+          req.body
+        );
 
-    await alert.save();
+      await alert.save();
 
-    res.status(201).json({
-      message: "Emergency alert created successfully",
-      alert,
-    });
-  } catch (error) {
-    console.error(
-      "Create alert error:",
-      error
-    );
+      res.status(201).json({
+        message:
+          "Emergency alert created successfully",
+        alert,
+      });
+    } catch (error) {
+      console.error(
+        "Create alert error:",
+        error
+      );
 
-    res.status(500).json({
-      message:
-        "Failed to create emergency alert",
-      error: error.message,
-    });
+      res.status(500).json({
+        message:
+          "Failed to create emergency alert",
+        error:
+          error.message,
+      });
+    }
   }
-});
+);
 
 // =====================================================
 // EMERGENCY ALERTS - GET ALL
 // =====================================================
 
-app.get("/api/alerts", async (req, res) => {
-  try {
-    const alerts = await EmergencyAlert.find()
-      .sort({ createdAt: -1 });
+app.get(
+  "/api/alerts",
+  async (req, res) => {
+    try {
+      const alerts =
+        await EmergencyAlert.find()
+          .sort({
+            createdAt: -1,
+          });
 
-    res.json(alerts);
-  } catch (error) {
-    console.error(
-      "Get alerts error:",
-      error
-    );
+      res.json(
+        alerts
+      );
+    } catch (error) {
+      console.error(
+        "Get alerts error:",
+        error
+      );
 
-    res.status(500).json({
-      message:
-        "Failed to fetch emergency alerts",
-      error: error.message,
-    });
+      res.status(500).json({
+        message:
+          "Failed to fetch emergency alerts",
+        error:
+          error.message,
+      });
+    }
   }
-});
+);
 
 // =====================================================
 // EMERGENCY ALERTS - ACTIVE
 // =====================================================
 
-app.get("/api/alerts/active", async (req, res) => {
-  try {
-    const now = new Date();
+app.get(
+  "/api/alerts/active",
+  async (req, res) => {
+    try {
+      const now =
+        new Date();
 
-    const alerts = await EmergencyAlert.find({
-      status: "Active",
-      $or: [
-        {
-          expiresAt: null,
-        },
-        {
-          expiresAt: {
-            $gt: now,
-          },
-        },
-      ],
-    }).sort({
-      createdAt: -1,
-    });
+      const alerts =
+        await EmergencyAlert.find({
+          status:
+            "Active",
 
-    res.json(alerts);
-  } catch (error) {
-    console.error(
-      "Get active alerts error:",
-      error
-    );
+          $or: [
+            {
+              expiresAt:
+                null,
+            },
+            {
+              expiresAt: {
+                $gt: now,
+              },
+            },
+          ],
+        }).sort({
+          createdAt: -1,
+        });
 
-    res.status(500).json({
-      message:
-        "Failed to fetch active alerts",
-      error: error.message,
-    });
+      res.json(
+        alerts
+      );
+    } catch (error) {
+      console.error(
+        "Get active alerts error:",
+        error
+      );
+
+      res.status(500).json({
+        message:
+          "Failed to fetch active alerts",
+        error:
+          error.message,
+      });
+    }
   }
-});
+);
 
 // =====================================================
 // EMERGENCY ALERTS - UPDATE STATUS
@@ -1008,33 +1670,52 @@ app.put(
   "/api/alerts/:id/status",
   async (req, res) => {
     try {
-      const { id } = req.params;
-      const { status } = req.body;
+      const {
+        id,
+      } = req.params;
 
-      if (!mongoose.Types.ObjectId.isValid(id)) {
+      const {
+        status,
+      } = req.body;
+
+      if (
+        !mongoose.Types.ObjectId.isValid(
+          id
+        )
+      ) {
         return res.status(400).json({
-          message: "Invalid alert ID",
+          message:
+            "Invalid alert ID",
         });
       }
 
       if (
-        !["Active", "Resolved"].includes(status)
+        ![
+          "Active",
+          "Resolved",
+        ].includes(status)
       ) {
         return res.status(400).json({
-          message: "Invalid alert status",
+          message:
+            "Invalid alert status",
         });
       }
 
       const alert =
         await EmergencyAlert.findByIdAndUpdate(
           id,
-          { status },
-          { new: true }
+          {
+            status,
+          },
+          {
+            new: true,
+          }
         );
 
       if (!alert) {
         return res.status(404).json({
-          message: "Alert not found",
+          message:
+            "Alert not found",
         });
       }
 
@@ -1052,7 +1733,8 @@ app.put(
       res.status(500).json({
         message:
           "Failed to update alert status",
-        error: error.message,
+        error:
+          error.message,
       });
     }
   }
@@ -1068,9 +1750,13 @@ app.get(
     try {
       const services =
         await EmergencyService.find()
-          .sort({ createdAt: -1 });
+          .sort({
+            createdAt: -1,
+          });
 
-      res.json(services);
+      res.json(
+        services
+      );
     } catch (error) {
       console.error(
         "Get emergency services error:",
@@ -1080,7 +1766,8 @@ app.get(
       res.status(500).json({
         message:
           "Failed to fetch emergency services",
-        error: error.message,
+        error:
+          error.message,
       });
     }
   }
@@ -1095,7 +1782,9 @@ app.post(
   async (req, res) => {
     try {
       const service =
-        new EmergencyService(req.body);
+        new EmergencyService(
+          req.body
+        );
 
       await service.save();
 
@@ -1113,7 +1802,8 @@ app.post(
       res.status(500).json({
         message:
           "Failed to create emergency service",
-        error: error.message,
+        error:
+          error.message,
       });
     }
   }
@@ -1127,11 +1817,18 @@ app.get(
   "/api/dashboard/stats",
   async (req, res) => {
     try {
-      const today = new Date();
+      const today =
+        new Date();
 
-      today.setHours(0, 0, 0, 0);
+      today.setHours(
+        0,
+        0,
+        0,
+        0
+      );
 
-      const tomorrow = new Date(today);
+      const tomorrow =
+        new Date(today);
 
       tomorrow.setDate(
         tomorrow.getDate() + 1
@@ -1144,42 +1841,60 @@ app.get(
         missingPersons,
         foundPersons,
         emergencyServices,
-      ] = await Promise.all([
-        EmergencyAlert.countDocuments({
-          status: "Active",
-        }),
+      ] =
+        await Promise.all([
+          EmergencyAlert.countDocuments(
+            {
+              status:
+                "Active",
+            }
+          ),
 
-        Shelter.countDocuments(),
+          Shelter.countDocuments(),
 
-        DisasterReport.countDocuments({
-          createdAt: {
-            $gte: today,
-            $lt: tomorrow,
-          },
-        }),
+          DisasterReport.countDocuments(
+            {
+              createdAt: {
+                $gte:
+                  today,
+                $lt:
+                  tomorrow,
+              },
+            }
+          ),
 
-        MissingPerson.countDocuments({
-          status: "Searching",
-        }),
+          MissingPerson.countDocuments(
+            {
+              status:
+                "Searching",
+            }
+          ),
 
-        MissingPerson.countDocuments({
-          status: "Found",
-        }),
+          MissingPerson.countDocuments(
+            {
+              status:
+                "Found",
+            }
+          ),
 
-        EmergencyService.countDocuments(),
-      ]);
+          EmergencyService.countDocuments(),
+        ]);
 
-      const shelters = await Shelter.find();
+      const shelters =
+        await Shelter.find();
 
-      const safeShelters = shelters.filter(
-        (shelter) =>
-          shelter.status === "Open"
-      ).length;
+      const safeShelters =
+        shelters.filter(
+          (shelter) =>
+            shelter.status ===
+            "Open"
+        ).length;
 
       let responders = 0;
 
       try {
-        responders = await User.countDocuments();
+        responders =
+          await User.countDocuments();
       } catch (error) {
         responders = 0;
       }
@@ -1203,7 +1918,8 @@ app.get(
       res.status(500).json({
         message:
           "Failed to fetch dashboard statistics",
-        error: error.message,
+        error:
+          error.message,
       });
     }
   }
@@ -1214,9 +1930,20 @@ app.get(
 // =====================================================
 
 app.use(
-  (error, req, res, next) => {
-    if (error instanceof multer.MulterError) {
-      if (error.code === "LIMIT_FILE_SIZE") {
+  (
+    error,
+    req,
+    res,
+    next
+  ) => {
+    if (
+      error instanceof
+      multer.MulterError
+    ) {
+      if (
+        error.code ===
+        "LIMIT_FILE_SIZE"
+      ) {
         return res.status(400).json({
           message:
             "File size must be less than 5 MB",
@@ -1224,7 +1951,8 @@ app.use(
       }
 
       return res.status(400).json({
-        message: error.message,
+        message:
+          error.message,
       });
     }
 
@@ -1236,7 +1964,8 @@ app.use(
       )
     ) {
       return res.status(400).json({
-        message: error.message,
+        message:
+          error.message,
       });
     }
 
@@ -1249,15 +1978,22 @@ app.use(
 // =====================================================
 
 app.use(
-  (error, req, res, next) => {
+  (
+    error,
+    req,
+    res,
+    next
+  ) => {
     console.error(
       "Unhandled server error:",
       error
     );
 
     res.status(500).json({
-      message: "Internal server error",
-      error: error.message,
+      message:
+        "Internal server error",
+      error:
+        error.message,
     });
   }
 );
@@ -1265,27 +2001,37 @@ app.use(
 // =====================================================
 // LOCAL SERVER
 // =====================================================
-// Vercel imports/export this app.
+
+// Vercel imports/exports this app.
 // Local machine starts it with app.listen().
 
 if (!process.env.VERCEL) {
   connectToDatabase()
     .then(() => {
       const PORT =
-        process.env.PORT || 5000;
+        process.env.PORT ||
+        5000;
 
-      app.listen(PORT, () => {
-        console.log(
-          `Emergenix server running on http://localhost:${PORT}`
-        );
-      });
-    })
-    .catch((error) => {
-      console.error(
-        "MongoDB connection failed:"
+      app.listen(
+        PORT,
+        () => {
+          console.log(
+            `Emergenix server running on http://localhost:${PORT}`
+          );
+        }
       );
-      console.error(error.message);
-    });
+    })
+    .catch(
+      (error) => {
+        console.error(
+          "MongoDB connection failed:"
+        );
+
+        console.error(
+          error.message
+        );
+      }
+    );
 }
 
 // =====================================================
