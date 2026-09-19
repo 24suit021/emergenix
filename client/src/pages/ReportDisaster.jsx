@@ -24,7 +24,7 @@ L.Icon.Default.mergeOptions({
     "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-shadow.png",
 });
 
-const API_URL = "http://localhost:5000";
+const API_URL = "https://emergenix-server.vercel.app";
 
 const DEFAULT_CENTER = [9.9252, 78.1198]; // Madurai
 

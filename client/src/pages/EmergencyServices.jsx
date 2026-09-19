@@ -9,7 +9,7 @@ function EmergencyServices() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    fetch("http://localhost:5000/api/emergency-services")
+    fetch("https://emergenix-server.vercel.app/api/emergency-services")
       .then((response) => {
         if (!response.ok) {
           throw new Error(

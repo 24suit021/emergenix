@@ -23,7 +23,7 @@ function Shelters() {
         setError("");
 
         const response = await fetch(
-          "http://localhost:5000/api/shelters"
+          "https://emergenix-server.vercel.app/api/shelters"
         );
 
         const data = await response.json();

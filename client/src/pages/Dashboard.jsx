@@ -52,7 +52,7 @@ function Dashboard() {
       setLoading(true);
 
       const response = await fetch(
-        "http://localhost:5000/api/dashboard/stats"
+        "https://emergenix-server.vercel.app/api/dashboard/stats"
       );
 
       const data = await response.json();
